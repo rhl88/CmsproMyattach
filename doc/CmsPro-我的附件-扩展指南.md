@@ -1,0 +1,168 @@
+# CmsPro 我的附件扩展指南
+
+> 版本：1.1.0 | 更新日期：2026-11-09
+> 适用应用：CmsproMyattach v1.0.0+
+
+---
+
+## 一、概述
+
+「我的附件」应用对外提供两类扩展接口：
+
+1. **Service 层调用**：`QuotaService` 封装配额语义与用量统计，其他应用可直接调用实现「上传前校验配额」「展示用户空间」等能力；
+2. **系统钩子监听**：应用删除附件时按框架语义触发 `attachment.before_delete` / `attachment.after_delete` 钩子，其他应用可监听做级联清理。
+
+## 二、前置检查
+
+调用前确认应用已安装并启用：
+
+```php
+// 检查配额表是否存在（未安装时 QuotaService 依赖的表不存在）
+use Illuminate\Support\Facades\Schema;
+$installed = Schema::hasTable('app_cmspro_myattach_quotas');
+```
+
+> 更稳妥的方式：将 `cmspro.myattach` 声明在你应用 `manifest.json` 的 `dependencies.app_ids` 中，由框架保证安装顺序。
+
+## 三、Service 层调用
+
+### 3.1 服务类
+
+```php
+use App\Apps\CmsproMyattach\Services\QuotaService;
+
+$quotaService = app(QuotaService::class);
+// 或构造注入
+public function __construct(protected QuotaService $quotaService) {}
+```
+
+### 3.2 公开方法
+
+| 方法 | 签名 | 返回 | 说明 |
+|------|------|------|------|
+| `getDefaultQuotaMb` | `(): ?int` | `int\|null` | 默认配额（MB）；未配置时返回 `null` |
+| `getGroupQuotaMb` | `(int $groupId): ?int` | `int\|null` | 用户组覆盖配额（MB）；未覆盖返回 `null` |
+| `getUserQuotaMb` | `(User $user): int` | `int` | 用户有效配额（MB），`0` 表示不限；未配置时回退 100 |
+| `getUsedBytes` | `(int $userId): int` | `int` | 用户已用空间（字节），口径：`uploader_type=user AND user_id` 的 `size` 求和 |
+| `getUserUsage` | `(User $user): array` | `array` | 使用概览，结构见下 |
+| `saveDefaultQuotaMb` | `(int $quotaMb): void` | — | 保存默认配额 |
+| `saveGroupQuotaMb` | `(int $groupId, ?int $quotaMb): void` | — | 保存组覆盖；传 `null` 移除覆盖 |
+| `getGroupsWithQuota` | `(): array` | `array[]` | 全部用户组及配额（`quota_mb` 为 `null` 表示未覆盖） |
+
+`getUserUsage` 返回结构：
+
+```php
+[
+    'used_bytes'      => int,        // 已用字节
+    'used_mb'         => float,      // 已用 MB（保留两位）
+    'quota_mb'        => int,        // 有效配额（MB），0=不限
+    'unlimited'       => bool,       // 是否不限
+    'remaining_bytes' => ?int,       // 剩余字节，不限时为 null
+    'used_percent'    => ?float,     // 使用百分比（0-100），不限时为 null
+]
+```
+
+### 3.3 调用示例：上传前校验配额
+
+其他应用为前台用户提供上传能力时，可在上传前调用本服务校验：
+
+```php
+use App\Apps\CmsproMyattach\Services\QuotaService;
+use App\Services\AttachmentService;
+
+class MyUploadService
+{
+    public function __construct(
+        protected QuotaService $quotaService,
+        protected AttachmentService $attachmentService
+    ) {}
+
+    /**
+     * 为前台用户上传文件（含配额校验）
+     */
+    public function uploadWithQuota($file, $user): array
+    {
+        $usage = $this->quotaService->getUserUsage($user);
+
+        // 不限空间时跳过校验
+        if (! $usage['unlimited']) {
+            $fileBytes = $file->getSize();
+            if ($fileBytes > $usage['remaining_bytes']) {
+                return [
+                    'ok' => false,
+                    'message' => sprintf(
+                        '空间不足：已用 %.1fMB / 配额 %dMB，本次文件 %.1fMB',
+                        $usage['used_mb'],
+                        $usage['quota_mb'],
+                        $fileBytes / 1024 / 1024
+                    ),
+                ];
+            }
+        }
+
+        // 复用框架统一上传（前台登录态下自动记录 uploader_type=user + user_id）
+        return $this->attachmentService->upload($file);
+    }
+}
+```
+
+## 四、钩子扩展点
+
+### 4.1 本应用触发的系统钩子
+
+本应用用户端删除附件时与框架删除流程保持一致，依次触发：
+
+| 钩子 | 时机 | 参数 |
+|------|------|------|
+| `attachment.before_delete` | 事务内、文件删除前 | `App\Models\Attachment` 实例（抛异常可中断删除） |
+| `attachment.after_delete` | 事务提交后 | `App\Models\Attachment` 实例（引用已删除前的快照数据） |
+
+### 4.2 注册 Hook 监听
+
+在你的应用 `Hooks.php` 中注册（第 4 参数必须传你的 app_id）：
+
+```php
+// app/Apps/{YourApp}/Hooks.php
+public function register($hookManager): void
+{
+    // 附件删除前：校验业务关联（抛异常可阻止删除）
+    $hookManager->registerAction('attachment.before_delete', function ($attachment) {
+        // 例：附件被内容引用时阻止删除
+    }, 10, 'your.app.id');
+
+    // 附件删除后：级联清理引用
+    $hookManager->registerAction('attachment.after_delete', function ($attachment) {
+        // 例：清理你应用表中引用该附件 url 的字段
+    }, 10, 'your.app.id');
+}
+```
+
+## 五、模型引用
+
+其他应用如需直接读取配额数据：
+
+```php
+use App\Apps\CmsproMyattach\Models\AttachmentQuota;
+
+// 默认配额记录（group_id=0）
+$default = AttachmentQuota::where('group_id', AttachmentQuota::GROUP_DEFAULT)->first();
+
+// 全部组覆盖
+$overrides = AttachmentQuota::where('group_id', '>', 0)->pluck('quota_mb', 'group_id');
+```
+
+> 建议优先走 `QuotaService`，避免依赖表结构细节。
+
+## 六、注意事项
+
+1. **数据隔离**：前台用户数据安全由「接口内 `uploader_type=user AND user_id` 强隔离」保证；不要在前台场景放开 `user_id` 条件。
+2. **用量口径**：`uploader_type=user` 的记录包含头像等系统写入，均计入用户已用空间，口径勿自行改动。
+3. **钩子归属**：`attachment.*` 是框架系统钩子，本应用只是触发者；请在**你自己的应用**内注册监听，不要修改本应用。
+4. **事务边界**：本应用删除流程为「事务（钩子+删文件+删记录）→ 提交 → after 钩子」，你的级联清理逻辑在 after 钩子中执行时事务已提交。
+5. **依赖声明**：跨应用调用本服务时，请在你的 `manifest.json` 中声明依赖 `cmspro.myattach`。
+
+## 七、版本与更新日志
+
+| 版本 | 日期 | 更新人 | 说明 |
+|------|------|--------|------|
+| 1.0.0 | 2026-11-09 | 开发团队 | 初始版本：QuotaService 8 个公开方法 + attachment 删除钩子触发 |

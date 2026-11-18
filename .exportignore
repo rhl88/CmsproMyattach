@@ -1,0 +1,22 @@
+# 应用打包导出排除清单（开发文档第十六章 / CMSPRO 规范第 3 章）
+# 版本控制（必须排除）
+.git
+.gitignore
+
+# 测试用例（必须排除）
+Tests/
+tests/
+
+# 开发期产物（必须排除）
+*.bak
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+
+# 开发预览文件（必须排除）
+icon-preview.html
+
+# IDE 配置
+.idea/
+.vscode/
