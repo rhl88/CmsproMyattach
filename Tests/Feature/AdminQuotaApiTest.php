@@ -85,7 +85,7 @@ class AdminQuotaApiTest extends MyattachTestCase
 
         $response = $this->get('/admin/cmspro/myattach/settings');
         $response->assertStatus(200);
-        $response->assertSee('附件空间配额', false);
+        $response->assertSee('附件配额', false);
     }
 
     /**

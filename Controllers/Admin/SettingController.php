@@ -14,7 +14,7 @@ class SettingController extends Controller
     }
 
     /**
-     * 渲染后台「附件空间配额」设置页（独立完整 HTML，由后台菜单 iframe 加载）
+     * 渲染后台「附件配额」设置页（独立完整 HTML，由后台菜单 iframe 加载）
      */
     public function index()
     {

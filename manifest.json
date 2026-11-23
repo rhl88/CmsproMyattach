@@ -1,8 +1,8 @@
 {
     "id": "cmspro.myattach",
     "name": "我的附件",
-    "description": "前台用户中心「我的附件」：管理自己上传的文件（列表、预览、下载、复制链接、删除），并支持后台按用户组配置附件空间配额（默认配额 + 用户组覆盖，0 表示不限）。复用系统统一附件体系，删除即释放空间。",
-    "version": "1.0.0",
+    "description": "前台用户中心「我的附件」管理自己上传的文件（列表、预览、下载、复制链接、删除）；后台按用户组或单个用户配置附件空间配额，并提供「用户附件」页面查看全系统前台用户的附件用量与明细。",
+    "version": "1.1.0",
     "author": "CmsPro",
     "author_url": "https://www.cmspro.cn",
     "icon": "fa fa-file-picture-o",
@@ -28,10 +28,17 @@
             "children": [
                 {
                     "code": "admin_cmspro_myattach_settings",
-                    "title": "附件空间配额",
+                    "title": "附件配额",
                     "icon": "fa fa-database",
                     "path": "/admin/cmspro/myattach/settings",
                     "order": 1
+                },
+                {
+                    "code": "admin_cmspro_myattach_users",
+                    "title": "用户附件",
+                    "icon": "fa fa-users",
+                    "path": "/admin/cmspro/myattach/users",
+                    "order": 2
                 }
             ]
         }
@@ -54,6 +61,7 @@
         }
     ],
     "permissions": [
-        { "code": "cmspro.myattach.manage", "name": "我的附件配额管理" }
+        { "code": "cmspro.myattach.manage", "name": "我的附件配额管理" },
+        { "code": "cmspro.myattach.user_manage", "name": "用户附件管理" }
     ]
 }

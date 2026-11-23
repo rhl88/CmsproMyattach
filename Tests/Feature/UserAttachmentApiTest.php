@@ -96,8 +96,14 @@ class UserAttachmentApiTest extends MyattachTestCase
         $this->assertCount(1, $items);
         $this->assertEquals($zip->id, $items[0]['id']);
 
-        $items = $this->getJson('/api/user/cmspro/myattach/attachments?start_date=2026-11-09&end_date=2026-11-09')->json('data.items');
+        // 日期范围：用当天日期，避免硬编码日期随系统时间失效
+        $today = now()->format('Y-m-d');
+        $items = $this->getJson('/api/user/cmspro/myattach/attachments?start_date='.$today.'&end_date='.$today)->json('data.items');
         $this->assertCount(2, $items);
+
+        // 未来日期范围无数据
+        $items = $this->getJson('/api/user/cmspro/myattach/attachments?start_date=2099-01-01&end_date=2099-01-02')->json('data.items');
+        $this->assertCount(0, $items);
     }
 
     /**

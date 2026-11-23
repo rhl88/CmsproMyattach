@@ -24,6 +24,7 @@ abstract class MyattachTestCase extends TestCase
         parent::setUp();
 
         $this->createQuotaTable();
+        $this->createUserQuotaTable();
         $this->registerMyattachProvider();
     }
 
@@ -41,6 +42,24 @@ abstract class MyattachTestCase extends TestCase
                 $table->timestamp('create_time')->nullable();
                 $table->timestamp('update_time')->nullable();
                 $table->unique('group_id', 'uk_group_id');
+            });
+        }
+    }
+
+    /**
+     * 创建用户专属配额表（与迁移定义一致，SQLite 兼容写法）
+     */
+    protected function createUserQuotaTable(): void
+    {
+        if (! Schema::hasTable('app_cmspro_myattach_user_quotas')) {
+            Schema::create('app_cmspro_myattach_user_quotas', function ($table) {
+                $table->bigIncrements('id');
+                $table->unsignedBigInteger('user_id')->default(0);
+                $table->unsignedInteger('quota_mb')->default(0);
+                $table->unsignedTinyInteger('status')->default(1);
+                $table->timestamp('create_time')->nullable();
+                $table->timestamp('update_time')->nullable();
+                $table->unique('user_id', 'uk_user_id');
             });
         }
     }

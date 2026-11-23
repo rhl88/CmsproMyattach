@@ -216,4 +216,49 @@ class QuotaServiceTest extends MyattachTestCase
         $this->assertSame(500, $byId->get($covered->id)['quota_mb']);
         $this->assertNull($byId->get($covered->id + 1000)['quota_mb'] ?? null);
     }
+
+    /**
+     * 用户专属配额优先级高于用户组配额与默认配额，且来源可解析
+     */
+    public function test_用户专属配额优先于用户组与默认(): void
+    {
+        $service = app(QuotaService::class);
+        $service->saveDefaultQuotaMb(100);
+        $service->saveGroupQuotaMb(11, 500);
+
+        $user = $this->createUser(['group_id' => 11]);
+
+        // 未设置专属配额：来源为用户组
+        $this->assertSame(['quota_mb' => 500, 'source' => 'group'], $service->getQuotaResolution($user));
+
+        // 设置专属配额后：来源为用户
+        $service->saveUserQuotaMb($user->id, 2048);
+        $this->assertSame(2048, $service->getUserQuotaMb($user));
+        $this->assertSame(['quota_mb' => 2048, 'source' => 'user'], $service->getQuotaResolution($user));
+
+        // 移除专属配额：回落用户组
+        $service->saveUserQuotaMb($user->id, null);
+        $this->assertNull($service->getUserQuotaMbOverride($user->id));
+        $this->assertSame(500, $service->getUserQuotaMb($user));
+    }
+
+    /**
+     * 用户专属配额为 0 时表示不限，且用量概览不返回剩余与百分比
+     */
+    public function test_用户专属配额为0表示不限(): void
+    {
+        $service = app(QuotaService::class);
+        $service->saveGroupQuotaMb(12, 300);
+
+        $user = $this->createUser(['group_id' => 12]);
+        $service->saveUserQuotaMb($user->id, 0);
+
+        $usage = $service->getUserUsage($user);
+
+        $this->assertSame(0, $usage['quota_mb']);
+        $this->assertSame('user', $usage['quota_source']);
+        $this->assertTrue($usage['unlimited']);
+        $this->assertNull($usage['remaining_bytes']);
+        $this->assertNull($usage['used_percent']);
+    }
 }

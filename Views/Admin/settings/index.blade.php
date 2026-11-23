@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>附件空间配额</title>
+    <title>附件配额</title>
     <link rel="stylesheet" href="{{ asset('CmsProUi/component/pear/css/pear.css') }}">
     <link rel="stylesheet" href="{{ asset('CmsProUi/font-awesome/4.7.0/css/font-awesome.min.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/admin.css') }}">
@@ -28,13 +28,13 @@
 <body>
 <div class="pear-container" style="padding: 12px;">
     <div class="layui-card">
-        <div class="layui-card-header"><i class="fa fa-database"></i> 附件空间配额</div>
+        <div class="layui-card-header"><i class="fa fa-database"></i> 附件配额</div>
         <div class="layui-card-body">
             <div class="quota-tip">
                 <i class="fa fa-info-circle"></i>
                 配额约束<strong>前台用户</strong>上传的附件空间用量（后台管理员上传不受限）。
                 用户组未单独设置时使用<strong>默认配额</strong>；填 <strong>0</strong> 表示不限空间；输入框留空表示该组跟随默认配额。
-                用户用量按其上传的附件大小累计，删除附件即释放空间。
+                用户用量按其上传的附件大小累计，删除附件即释放空间。单个用户的专属配额请在「用户附件」页设置，优先级高于用户组配额。
             </div>
 
             <form class="layui-form" id="quotaForm" lay-filter="quotaForm">

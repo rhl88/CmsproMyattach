@@ -1,7 +1,7 @@
 # CmsPro 我的附件扩展指南
 
-> 版本：1.1.0 | 更新日期：2026-11-09
-> 适用应用：CmsproMyattach v1.0.0+
+> 版本：1.2.0 | 更新日期：2026-11-23
+> 适用应用：CmsproMyattach v1.1.0+
 
 ---
 
@@ -9,7 +9,7 @@
 
 「我的附件」应用对外提供两类扩展接口：
 
-1. **Service 层调用**：`QuotaService` 封装配额语义与用量统计，其他应用可直接调用实现「上传前校验配额」「展示用户空间」等能力；
+1. **Service 层调用**：`QuotaService` 封装配额语义（用户专属 > 用户组 > 默认 > 兜底）与用量统计，其他应用可直接调用实现「上传前校验配额」「展示用户空间」等能力；
 2. **系统钩子监听**：应用删除附件时按框架语义触发 `attachment.before_delete` / `attachment.after_delete` 钩子，其他应用可监听做级联清理。
 
 ## 二、前置检查
@@ -19,7 +19,8 @@
 ```php
 // 检查配额表是否存在（未安装时 QuotaService 依赖的表不存在）
 use Illuminate\Support\Facades\Schema;
-$installed = Schema::hasTable('app_cmspro_myattach_quotas');
+$installed = Schema::hasTable('app_cmspro_myattach_quotas')
+    && Schema::hasTable('app_cmspro_myattach_user_quotas');
 ```
 
 > 更稳妥的方式：将 `cmspro.myattach` 声明在你应用 `manifest.json` 的 `dependencies.app_ids` 中，由框架保证安装顺序。
@@ -42,12 +43,17 @@ public function __construct(protected QuotaService $quotaService) {}
 |------|------|------|------|
 | `getDefaultQuotaMb` | `(): ?int` | `int\|null` | 默认配额（MB）；未配置时返回 `null` |
 | `getGroupQuotaMb` | `(int $groupId): ?int` | `int\|null` | 用户组覆盖配额（MB）；未覆盖返回 `null` |
-| `getUserQuotaMb` | `(User $user): int` | `int` | 用户有效配额（MB），`0` 表示不限；未配置时回退 100 |
+| `getUserQuotaMbOverride` | `(int $userId): ?int` | `int\|null` | 用户专属配额（MB）；未设置返回 `null` |
+| `getQuotaResolution` | `(User $user): array` | `[quota_mb, source]` | 有效配额 + 配额来源（`user`/`group`/`default`） |
+| `getUserQuotaMb` | `(User $user): int` | `int` | 用户有效配额（MB），`0` 表示不限；全未配置时回退 100 |
 | `getUsedBytes` | `(int $userId): int` | `int` | 用户已用空间（字节），口径：`uploader_type=user AND user_id` 的 `size` 求和 |
 | `getUserUsage` | `(User $user): array` | `array` | 使用概览，结构见下 |
 | `saveDefaultQuotaMb` | `(int $quotaMb): void` | — | 保存默认配额 |
 | `saveGroupQuotaMb` | `(int $groupId, ?int $quotaMb): void` | — | 保存组覆盖；传 `null` 移除覆盖 |
+| `saveUserQuotaMb` | `(int $userId, ?int $quotaMb): void` | — | 保存用户专属配额；传 `null` 移除（回落用户组配额） |
 | `getGroupsWithQuota` | `(): array` | `array[]` | 全部用户组及配额（`quota_mb` 为 `null` 表示未覆盖） |
+| `getUsersWithUsage` | `(array $filters, int $perPage = 15)` | `LengthAwarePaginator` | 全系统前台用户用量分页列表（含配额解析） |
+| `getSystemUsageSummary` | `(): array` | `array` | 系统用量汇总（用户总数/有附件用户/附件数/占用字节） |
 
 `getUserUsage` 返回结构：
 
@@ -56,6 +62,7 @@ public function __construct(protected QuotaService $quotaService) {}
     'used_bytes'      => int,        // 已用字节
     'used_mb'         => float,      // 已用 MB（保留两位）
     'quota_mb'        => int,        // 有效配额（MB），0=不限
+    'quota_source'    => string,     // 配额来源：user / group / default
     'unlimited'       => bool,       // 是否不限
     'remaining_bytes' => ?int,       // 剩余字节，不限时为 null
     'used_percent'    => ?float,     // 使用百分比（0-100），不限时为 null
@@ -106,11 +113,30 @@ class MyUploadService
 }
 ```
 
+### 3.4 调用示例：给用户设置专属配额
+
+```php
+use App\Apps\CmsproMyattach\Services\QuotaService;
+
+$quotaService = app(QuotaService::class);
+
+// 为该用户单独给 2GB
+$quotaService->saveUserQuotaMb($user->id, 2048);
+
+// 显式不限空间
+$quotaService->saveUserQuotaMb($user->id, 0);
+
+// 移除专属配额，回落到用户组配额
+$quotaService->saveUserQuotaMb($user->id, null);
+```
+
+> 通常无需其他应用直接调用：后台「用户附件」页已提供可视化配额设置。该方法主要供批量运营脚本或会员等级联动场景使用。
+
 ## 四、钩子扩展点
 
 ### 4.1 本应用触发的系统钩子
 
-本应用用户端删除附件时与框架删除流程保持一致，依次触发：
+本应用删除附件时（用户端「我的附件」与后台「用户附件」两处删除共用同一套语义）与框架删除流程保持一致，依次触发：
 
 | 钩子 | 时机 | 参数 |
 |------|------|------|
@@ -143,12 +169,16 @@ public function register($hookManager): void
 
 ```php
 use App\Apps\CmsproMyattach\Models\AttachmentQuota;
+use App\Apps\CmsproMyattach\Models\UserQuota;
 
 // 默认配额记录（group_id=0）
 $default = AttachmentQuota::where('group_id', AttachmentQuota::GROUP_DEFAULT)->first();
 
 // 全部组覆盖
 $overrides = AttachmentQuota::where('group_id', '>', 0)->pluck('quota_mb', 'group_id');
+
+// 某用户的专属配额
+$userOverride = UserQuota::where('user_id', $userId)->first();
 ```
 
 > 建议优先走 `QuotaService`，避免依赖表结构细节。
@@ -157,12 +187,14 @@ $overrides = AttachmentQuota::where('group_id', '>', 0)->pluck('quota_mb', 'grou
 
 1. **数据隔离**：前台用户数据安全由「接口内 `uploader_type=user AND user_id` 强隔离」保证；不要在前台场景放开 `user_id` 条件。
 2. **用量口径**：`uploader_type=user` 的记录包含头像等系统写入，均计入用户已用空间，口径勿自行改动。
-3. **钩子归属**：`attachment.*` 是框架系统钩子，本应用只是触发者；请在**你自己的应用**内注册监听，不要修改本应用。
-4. **事务边界**：本应用删除流程为「事务（钩子+删文件+删记录）→ 提交 → after 钩子」，你的级联清理逻辑在 after 钩子中执行时事务已提交。
-5. **依赖声明**：跨应用调用本服务时，请在你的 `manifest.json` 中声明依赖 `cmspro.myattach`。
+3. **配额层级**：`quota_mb = 0` 在用户专属、用户组、默认三层均表示「不限」，不要把它当作「零配额」处理。
+4. **钩子归属**：`attachment.*` 是框架系统钩子，本应用只是触发者；请在**你自己的应用**内注册监听，不要修改本应用。
+5. **事务边界**：本应用删除流程为「事务（钩子+删文件+删记录）→ 提交 → after 钩子」，你的级联清理逻辑在 after 钩子中执行时事务已提交。
+6. **依赖声明**：跨应用调用本服务时，请在你的 `manifest.json` 中声明依赖 `cmspro.myattach`。
 
 ## 七、版本与更新日志
 
 | 版本 | 日期 | 更新人 | 说明 |
 |------|------|--------|------|
 | 1.0.0 | 2026-11-09 | 开发团队 | 初始版本：QuotaService 8 个公开方法 + attachment 删除钩子触发 |
+| 1.2.0 | 2026-11-23 | 开发团队 | 新增用户专属配额能力：`getUserQuotaMbOverride` / `getQuotaResolution` / `saveUserQuotaMb` / `getUsersWithUsage` / `getSystemUsageSummary`；`getUserUsage` 新增 `quota_source` 字段 |
