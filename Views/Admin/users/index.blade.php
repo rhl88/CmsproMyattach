@@ -249,6 +249,16 @@ layui.use(['table', 'form', 'jquery', 'layer'], function() {
         elem: '#useratt-table',
         url: '/api/admin/cmspro/myattach/users',
         request: { pageName: 'page', limitName: 'per_page' },
+        // 接口返回 {code, message, data:{items, pagination}} 信封，需适配为 layui 的 {code, msg, count, data}
+        // 否则 layui 会把 data 对象的 items/pagination 两个 key 当成两行数据，行内字段全部渲染为 undefined
+        parseData: function(res) {
+            return {
+                "code": res.code === 0 ? 0 : 1,
+                "msg": res.message || "",
+                "count": res.data && res.data.pagination ? res.data.pagination.total : 0,
+                "data": res.data && res.data.items ? res.data.items : []
+            };
+        },
         page: { layout: ['count', 'prev', 'page', 'next', 'limit'], groups: 5, limit: 15, limits: [10, 15, 30, 50] },
         cols: cols,
         skin: false,

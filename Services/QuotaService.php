@@ -234,7 +234,9 @@ class QuotaService
                 'users.avatar',
                 'users.group_id',
                 'users.status',
-                'users.create_time',
+                // 注册时间起别名：避免命中 User 模型的 $casts（Carbon 序列化会输出
+                // ISO 8601，如 2026-10-20T01:50:30.000000Z），保证列表恒为 Y-m-d H:i:s
+                'users.create_time as register_time',
                 'att_usage.used_bytes',
                 'att_usage.attachment_count',
                 'att_usage.last_upload_time',
@@ -364,7 +366,7 @@ class QuotaService
             'group_id' => $groupId,
             'group_name' => $groupNames->get($groupId),
             'status' => (int) ($row->status->value ?? $row->status),
-            'register_time' => $row->create_time,
+            'register_time' => $row->register_time,
             'used_bytes' => $usedBytes,
             'used_mb' => round($usedBytes / 1024 / 1024, 2),
             'quota_mb' => $quotaMb,
