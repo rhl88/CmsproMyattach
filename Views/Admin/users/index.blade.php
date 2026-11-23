@@ -18,7 +18,7 @@
     .user-cell { display: flex; align-items: center; gap: 8px; }
     .user-cell .user-avatar { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; border: 1px solid #eee; background: #f5f5f5; }
     .user-cell .user-avatar-text { width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #e8f5e9; color: #16b777; font-weight: 600; font-size: 13px; }
-    .user-cell .user-meta { text-align: left; overflow: hidden; }
+    .user-cell .user-meta { text-align: left; overflow: hidden; line-height: 1.4; }
     .user-cell .user-meta .user-title { color: #333; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
     .user-cell .user-meta .user-sub { color: #999; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
     .quota-source { display: inline-block; padding: 0 5px; border-radius: 3px; font-size: 11px; margin-left: 4px; vertical-align: 1px; }
