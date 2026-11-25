@@ -53,8 +53,16 @@
             <span class="summary-value plain" id="summaryAttCount">{{ $summary['attachment_count'] }}</span>
         </div>
         <div class="summary-item">
-            <span class="summary-label">附件占用总空间</span>
+            <span class="summary-label" title="按磁盘上的物理文件去重统计；多个用户上传同一文件只算一份">实际占用空间</span>
             <span class="summary-value" id="summaryUsed">-</span>
+        </div>
+        <div class="summary-item" id="summarySharedItem" style="display:none;">
+            <span class="summary-label" title="多个用户上传内容相同的文件时，物理文件共用一份所节省的空间">共享节省</span>
+            <span class="summary-value plain" id="summaryShared">-</span>
+        </div>
+        <div class="summary-item">
+            <span class="summary-label" title="各用户附件大小直接相加，即用户配额消耗总量">配额占用合计</span>
+            <span class="summary-value plain" id="summaryLogical">-</span>
         </div>
     </div>
 
@@ -222,14 +230,43 @@ layui.use(['table', 'form', 'jquery', 'layer'], function() {
     function renderSummary() {
         $.get('/api/admin/cmspro/myattach/summary', function(res) {
             if (res.code !== 0 || !res.data) return;
-            $('#summaryUsers').text(res.data.total_users);
-            $('#summaryUsersWithAtt').text(res.data.users_with_attachment);
-            $('#summaryAttCount').text(res.data.attachment_count);
-            $('#summaryUsed').text(formatBytes(res.data.used_bytes));
+            applySummary(res.data);
         });
     }
 
-    $('#summaryUsed').text(formatBytes({{ (int) $summary['used_bytes'] }}));
+    /**
+     * 渲染顶部统计条
+     *
+     * 三个空间指标口径不同，勿互相替代：
+     * - summaryUsed   实际占用空间：按物理文件去重，回答「磁盘到底占了多少」
+     * - summaryLogical 配额占用合计：各用户记录 size 直接相加，即配额消耗总量
+     * - summaryShared 共享节省：两者差额，多用户上传同一文件时物理文件共用所省下的空间
+     */
+    function applySummary(data) {
+        $('#summaryUsers').text(data.total_users);
+        $('#summaryUsersWithAtt').text(data.users_with_attachment);
+        $('#summaryAttCount').text(data.attachment_count);
+        $('#summaryUsed').text(formatBytes(data.physical_bytes || 0));
+        $('#summaryLogical').text(formatBytes(data.used_bytes || 0));
+
+        var sharedSaved = data.shared_saved_bytes || 0;
+        if (sharedSaved > 0) {
+            $('#summaryShared').text(formatBytes(sharedSaved));
+            $('#summarySharedItem').show();
+        } else {
+            $('#summarySharedItem').hide();
+        }
+    }
+
+    // 首屏由服务端直出，避免统计条闪烁；后续刷新走接口
+    applySummary({
+        total_users: {{ (int) $summary['total_users'] }},
+        users_with_attachment: {{ (int) $summary['users_with_attachment'] }},
+        attachment_count: {{ (int) $summary['attachment_count'] }},
+        used_bytes: {{ (int) $summary['used_bytes'] }},
+        physical_bytes: {{ (int) ($summary['physical_bytes'] ?? 0) }},
+        shared_saved_bytes: {{ (int) ($summary['shared_saved_bytes'] ?? 0) }}
+    });
 
     var cols = [[
         { title: 'ID', field: 'id', align: 'center', width: 70, sort: true },

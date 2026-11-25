@@ -357,14 +357,14 @@ layui.use(['table', 'form', 'jquery', 'laydate', 'layer'], function() {
     }
 
     function removeFile(obj) {
-        layer.confirm('确定删除该附件？删除后无法恢复，用户空间将同步释放！', { icon: 3, title: '操作提示' }, function(index) {
+        layer.confirm('确定删除该附件？删除后无法恢复，该用户的占用空间将同步释放。', { icon: 3, title: '操作提示' }, function(index) {
             layer.close(index);
             doDestroy([obj.data.id]);
         });
     }
 
     function batchRemove(ids) {
-        layer.confirm('确定删除选中的 ' + ids.length + ' 个附件？删除后无法恢复，用户空间将同步释放！', { icon: 3, title: '操作提示' }, function(index) {
+        layer.confirm('确定删除选中的 ' + ids.length + ' 个附件？删除后无法恢复，该用户的占用空间将同步释放。', { icon: 3, title: '操作提示' }, function(index) {
             layer.close(index);
             doDestroy(ids);
         });
@@ -387,7 +387,9 @@ layui.use(['table', 'form', 'jquery', 'laydate', 'layer'], function() {
                 destroying = false;
                 layer.close(loadIdx);
                 if (res.code === 0) {
-                    layer.msg('删除成功', { icon: 1, time: 1000 }, function() {
+                    // 文案由服务端返回：文件与其他用户共用时物理文件会保留，
+                    // 固定写「删除成功」会让管理员误以为磁盘空间已回收
+                    layer.msg(res.message || '删除成功', { icon: 1, time: 1500 }, function() {
                         table.reload('userattdetail-table');
                         loadUsage();
                     });

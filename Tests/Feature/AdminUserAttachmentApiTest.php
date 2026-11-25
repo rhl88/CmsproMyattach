@@ -355,6 +355,130 @@ class AdminUserAttachmentApiTest extends MyattachTestCase
     }
 
     /**
+     * 系统汇总同时给出「逻辑占用」与「实际磁盘占用」两套口径
+     *
+     * 两个用户上传同一文件时：逻辑占用算两份（各自消耗配额），
+     * 实际磁盘占用只算一份（物理文件共用），差额即共享节省。
+     */
+    public function test_系统汇总区分逻辑占用与实际磁盘占用(): void
+    {
+        $this->actingAdmin();
+
+        $a = $this->createUser();
+        $b = $this->createUser();
+
+        $path = '2026/11/23/shared_'.uniqid().'.png';
+        $shared = [
+            'path' => $path,
+            'url' => '/uploads/'.$path,
+            'size' => 1024 * 1024,
+            'hash' => 'summary_hash_'.uniqid(),
+        ];
+
+        // A、B 各一条记录，指向同一物理文件
+        $this->makeAttachment($a->id, $shared);
+        $this->makeAttachment($b->id, $shared);
+
+        $data = $this->getJson('/api/admin/cmspro/myattach/summary')
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->json('data');
+
+        $this->assertSame(2, $data['attachment_count']);
+        // 逻辑占用：两条记录各算一份
+        $this->assertSame(2 * 1024 * 1024, $data['used_bytes']);
+        // 实际磁盘占用：同一物理文件只算一份
+        $this->assertSame(1024 * 1024, $data['physical_bytes']);
+        // 共享节省：差额
+        $this->assertSame(1024 * 1024, $data['shared_saved_bytes']);
+    }
+
+    /**
+     * 存在空路径的历史记录时，实际磁盘占用不得把它们压成一条
+     *
+     * 空路径无法判定是否同一文件，必须逐条计入，否则统计会严重偏小。
+     */
+    public function test_汇总时空路径记录各自计入实际占用(): void
+    {
+        $this->actingAdmin();
+
+        $user = $this->createUser();
+        $this->makeAttachment($user->id, ['path' => '', 'url' => '', 'size' => 1024 * 1024]);
+        $this->makeAttachment($user->id, ['path' => '', 'url' => '', 'size' => 2 * 1024 * 1024]);
+
+        $data = $this->getJson('/api/admin/cmspro/myattach/summary')->json('data');
+
+        $this->assertSame(3 * 1024 * 1024, $data['used_bytes']);
+        $this->assertSame(3 * 1024 * 1024, $data['physical_bytes']);
+        $this->assertSame(0, $data['shared_saved_bytes']);
+    }
+
+    /**
+     * 管理员删除某用户附件时，若文件与其他用户共用，只删记录不删文件
+     */
+    public function test_管理员删除共用附件时保留物理文件(): void
+    {
+        Storage::fake('public_uploads');
+
+        $this->actingAdmin();
+        $userA = $this->createUser();
+        $userB = $this->createUser();
+
+        $path = '2026/11/23/admin_shared_'.uniqid().'.png';
+        Storage::disk('public_uploads')->put($path, 'admin-shared-content');
+
+        $shared = [
+            'path' => $path,
+            'url' => '/uploads/'.$path,
+            'size' => 4096,
+            'hash' => 'admin_shared_hash_'.uniqid(),
+        ];
+
+        $recordA = $this->makeAttachment($userA->id, $shared);
+        $recordB = $this->makeAttachment($userB->id, $shared);
+
+        $this->deleteJson('/api/admin/cmspro/myattach/users/'.$userA->id.'/attachments/destroy', ['ids' => [$recordA->id]])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.deleted', 1);
+
+        $this->assertNull($recordA->fresh());
+        $this->assertNotNull($recordB->fresh());
+        Storage::disk('public_uploads')->assertExists($path);
+    }
+
+    /**
+ * disk 为空的历史记录与 disk=public_uploads 的记录指向同一物理文件时，
+ * 统计必须视为同一份（不能因 disk 表示不同而重复计数）
+ */
+public function test_汇总时disk为空与public_uploads视为同一物理文件(): void
+{
+    $this->actingAdmin();
+
+    $a = $this->createUser();
+    $b = $this->createUser();
+
+    $path = '2026/11/25/legacy_'.uniqid().'.png';
+
+    // 历史记录：disk 为空串；新记录：disk=public_uploads，指向同一 path
+    $this->makeAttachment($a->id, [
+        'path' => $path, 'url' => '/uploads/'.$path,
+        'size' => 1024 * 1024, 'disk' => '',
+    ]);
+    $this->makeAttachment($b->id, [
+        'path' => $path, 'url' => '/uploads/'.$path,
+        'size' => 1024 * 1024, 'disk' => 'public_uploads',
+    ]);
+
+    $data = $this->getJson('/api/admin/cmspro/myattach/summary')->json('data');
+
+    // 逻辑占用两份
+    $this->assertSame(2 * 1024 * 1024, $data['used_bytes']);
+    // 实际磁盘占用只一份（当前实现按 disk+path 分组，disk 表示不同会被算成两份）
+    $this->assertSame(1024 * 1024, $data['physical_bytes']);
+}
+
+/**
      * 管理员删除用户附件：记录与物理文件一并删除，用量归零
      */
     public function test_管理员删除用户附件释放空间(): void

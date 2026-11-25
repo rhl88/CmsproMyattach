@@ -20,6 +20,13 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
  * - quota_mb = 0 表示不限空间
  *
  * 用量口径：attachments 表中 uploader_type=user 且 user_id=本人 的记录 size 求和
+ *
+ * ⚠️ 逻辑占用 ≠ 物理占用：框架附件去重允许「不同用户上传同一内容」各自留一条记录、
+ * 共用同一份物理文件（disk + path 相同）。因此：
+ * - 用户配额只认**逻辑占用**（本人记录 size 求和）——每个用户对自己的附件体积负责，
+ *   删掉自己的记录即完整释放自己的配额；
+ * - 系统级磁盘占用必须按 disk + path **去重后**统计，否则同一份文件被 N 个用户上传
+ *   就会被重复计算 N 次，把「实际占了多少磁盘」算虚。
  */
 class QuotaService
 {
@@ -284,6 +291,14 @@ class QuotaService
 
     /**
      * 全系统附件使用情况汇总（后台「用户附件」页顶部统计条）
+     *
+     * 返回两套口径，勿混用：
+     * - used_bytes：**逻辑占用**，各用户附件 size 直接相加，即「用户配额消耗总量」。
+     *   同一文件被 3 个用户上传会算 3 份——这是对的，配额是按记录计的。
+     * - physical_bytes：**实际磁盘占用**，按 disk + path 去重后求和。
+     *   同一物理文件只算一份，用于回答「这些附件到底占了多少磁盘」。
+     *
+     * 前端「附件占用总空间」展示 physical_bytes；用 used_bytes 会把共享文件重复计数。
      */
     public function getSystemUsageSummary(): array
     {
@@ -295,6 +310,10 @@ class QuotaService
             ->first();
 
         $usedBytes = (int) ($aggregate->used_bytes ?? 0);
+        $physicalBytes = $this->getPhysicalUsedBytes();
+
+        // 共享文件节省的空间：逻辑占用与实际占用的差额
+        $sharedSavedBytes = max(0, $usedBytes - $physicalBytes);
 
         return [
             'total_users' => $totalUsers,
@@ -302,7 +321,53 @@ class QuotaService
             'attachment_count' => (int) ($aggregate->attachment_count ?? 0),
             'used_bytes' => $usedBytes,
             'used_mb' => round($usedBytes / 1024 / 1024, 2),
+            'physical_bytes' => $physicalBytes,
+            'physical_mb' => round($physicalBytes / 1024 / 1024, 2),
+            'shared_saved_bytes' => $sharedSavedBytes,
+            'shared_saved_mb' => round($sharedSavedBytes / 1024 / 1024, 2),
         ];
+    }
+
+    /**
+     * 前台用户附件的实际磁盘占用（字节），按 disk + path 去重
+     *
+     * 同一内容文件可能被多个用户上传而共用一份物理文件，这里每个物理文件只算一次。
+     *
+     * ⚠️ disk 必须先归一化再分组：历史记录 disk 可能为 NULL 或空串，与显式
+     * 'public_uploads' 的记录指向的其实是同一个物理文件（框架删文件时也把空 disk
+     * 折算为 public_uploads）。若直接按原始 disk 值 group by，同一份文件会被拆成
+     * 两组各算一次，实际占用空间照样虚增。
+     *
+     * 路径为空的记录无法判定是否同文件（也无法按路径去重），一律各自独立计入：
+     * 若把空路径的记录全部归成一组，它们会被压成一条，导致统计严重偏小。
+     * 故拆成「有路径按归一化 disk+path 去重」+「无路径逐条累加」两段，避免依赖
+     * CONCAT / || 等跨库差异较大的字符串拼接函数。
+     */
+    public function getPhysicalUsedBytes(): int
+    {
+        $rows = Attachment::query()
+            ->where('uploader_type', 'user')
+            ->whereNotNull('path')
+            ->where('path', '!=', '')
+            ->get(['disk', 'path', 'size']);
+
+        // 在内存中归一化 disk 后按「物理文件」聚合，取一次 size 即可（同文件各记录 size 相同）
+        $files = [];
+        foreach ($rows as $row) {
+            $disk = $row->disk ?: 'public_uploads';
+            $files[$disk.'|'.$row->path] = (int) $row->size;
+        }
+
+        $dedupedBytes = array_sum($files);
+
+        $noPathBytes = (int) Attachment::query()
+            ->where('uploader_type', 'user')
+            ->where(function ($query) {
+                $query->whereNull('path')->orWhere('path', '');
+            })
+            ->sum('size');
+
+        return $dedupedBytes + $noPathBytes;
     }
 
     /**

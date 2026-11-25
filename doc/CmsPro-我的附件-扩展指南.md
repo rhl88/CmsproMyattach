@@ -53,7 +53,8 @@ public function __construct(protected QuotaService $quotaService) {}
 | `saveUserQuotaMb` | `(int $userId, ?int $quotaMb): void` | — | 保存用户专属配额；传 `null` 移除（回落用户组配额） |
 | `getGroupsWithQuota` | `(): array` | `array[]` | 全部用户组及配额（`quota_mb` 为 `null` 表示未覆盖） |
 | `getUsersWithUsage` | `(array $filters, int $perPage = 15)` | `LengthAwarePaginator` | 全系统前台用户用量分页列表（含配额解析） |
-| `getSystemUsageSummary` | `(): array` | `array` | 系统用量汇总（用户总数/有附件用户/附件数/占用字节） |
+| `getSystemUsageSummary` | `(): array` | `array` | 系统用量汇总（用户总数/有附件用户/附件数/逻辑占用 `used_bytes`/实际磁盘占用 `physical_bytes`/共享节省 `shared_saved_bytes`） |
+| `getPhysicalUsedBytes` | `(): int` | `int` | 前台用户附件的实际磁盘占用（字节），按 `disk + path` 去重 |
 
 `getUserUsage` 返回结构：
 
@@ -189,8 +190,12 @@ $userOverride = UserQuota::where('user_id', $userId)->first();
 2. **用量口径**：`uploader_type=user` 的记录包含头像等系统写入，均计入用户已用空间，口径勿自行改动。
 3. **配额层级**：`quota_mb = 0` 在用户专属、用户组、默认三层均表示「不限」，不要把它当作「零配额」处理。
 4. **钩子归属**：`attachment.*` 是框架系统钩子，本应用只是触发者；请在**你自己的应用**内注册监听，不要修改本应用。
-5. **事务边界**：本应用删除流程为「事务（钩子+删文件+删记录）→ 提交 → after 钩子」，你的级联清理逻辑在 after 钩子中执行时事务已提交。
-6. **依赖声明**：跨应用调用本服务时，请在你的 `manifest.json` 中声明依赖 `cmspro.myattach`。
+5. **事务边界**：本应用删除已委托框架 `AttachmentService::destroy()`，执行顺序为「事务（before 钩子 + 删记录 + 按引用数删文件）→ 提交 → after 钩子」，你的级联清理逻辑在 after 钩子中执行时事务已提交。
+6. **共享文件与引用计数（重要）**：框架去重允许「不同用户上传同一内容」各留一条记录、共用同一份物理文件（`disk + path` 相同）。因此：
+   - 删除附件**必须**走框架 `AttachmentService::destroy()`，切勿自行 `Storage::disk(...)->delete($attachment->path)`——那会连带删掉其他用户的同内容文件；
+   - 统计磁盘占用时需按 `disk + path` 去重，否则同一文件被 N 个用户上传会重复计 N 次；
+   - 用户配额仍按逻辑占用（记录 `size` 求和）计算，删掉自己的记录即完整释放自己的配额。
+7. **依赖声明**：跨应用调用本服务时，请在你的 `manifest.json` 中声明依赖 `cmspro.myattach`。
 
 ## 七、版本与更新日志
 
@@ -198,3 +203,4 @@ $userOverride = UserQuota::where('user_id', $userId)->first();
 |------|------|--------|------|
 | 1.0.0 | 2026-11-09 | 开发团队 | 初始版本：QuotaService 8 个公开方法 + attachment 删除钩子触发 |
 | 1.2.0 | 2026-11-23 | 开发团队 | 新增用户专属配额能力：`getUserQuotaMbOverride` / `getQuotaResolution` / `saveUserQuotaMb` / `getUsersWithUsage` / `getSystemUsageSummary`；`getUserUsage` 新增 `quota_source` 字段 |
+| 1.3.0 | 2026-11-25 | 开发团队 | 适配框架共享文件语义：删除委托 `AttachmentService::destroy()`（引用计数决策）；新增 `getPhysicalUsedBytes()`；`getSystemUsageSummary` 新增 `physical_bytes` / `physical_mb` / `shared_saved_bytes` / `shared_saved_mb`；注意事项补充共享文件三条约束 |

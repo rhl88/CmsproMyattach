@@ -168,6 +168,151 @@ class UserAttachmentApiTest extends MyattachTestCase
     }
 
     /**
+     * 与另一位用户共用同一物理文件时，删除自己的记录不得删掉文件
+     *
+     * 框架去重允许「不同用户上传同一内容」各留一条记录、共用同一 disk + path。
+     * 若本应用自行删文件，A 删自己的附件就会把 B 正在用的文件一并删掉。
+     */
+    public function test_删除与他人共用的附件时保留物理文件(): void
+    {
+        Storage::fake('public_uploads');
+
+        $userA = $this->createUser();
+        $userB = $this->createUser();
+
+        $path = '2026/11/09/shared_'.uniqid().'.png';
+        Storage::disk('public_uploads')->put($path, 'shared-content');
+
+        $shared = [
+            'path' => $path,
+            'url' => '/uploads/'.$path,
+            'size' => 2048,
+            'hash' => 'shared_hash_'.uniqid(),
+            'disk' => 'public_uploads',
+        ];
+
+        $recordA = $this->makeAttachment($userA->id, $shared);
+        $recordB = $this->makeAttachment($userB->id, $shared);
+
+        $this->actingAs($userA, 'web')
+            ->deleteJson('/api/user/cmspro/myattach/attachments/destroy', ['ids' => [$recordA->id]])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.deleted', 1);
+
+        // A 的记录与配额已释放
+        $this->assertNull($recordA->fresh());
+        $this->assertSame(0, $this->getJson('/api/user/cmspro/myattach/usage')->json('data.used_bytes'));
+
+        // 关键：B 的记录与物理文件都必须完好
+        $this->assertNotNull($recordB->fresh());
+        Storage::disk('public_uploads')->assertExists($path);
+    }
+
+    /**
+     * 删除最后一个引用者时物理文件一并清理
+     */
+    public function test_删除最后一个引用的附件时清理物理文件(): void
+    {
+        Storage::fake('public_uploads');
+
+        $userA = $this->createUser();
+        $userB = $this->createUser();
+
+        $path = '2026/11/09/last_'.uniqid().'.png';
+        Storage::disk('public_uploads')->put($path, 'last-content');
+
+        $shared = [
+            'path' => $path,
+            'url' => '/uploads/'.$path,
+            'size' => 2048,
+            'hash' => 'last_hash_'.uniqid(),
+            'disk' => 'public_uploads',
+        ];
+
+        $recordA = $this->makeAttachment($userA->id, $shared);
+        $recordB = $this->makeAttachment($userB->id, $shared);
+
+        $this->actingAs($userA, 'web')
+            ->deleteJson('/api/user/cmspro/myattach/attachments/destroy', ['ids' => [$recordA->id]])
+            ->assertOk();
+
+        $this->actingAs($userB, 'web')
+            ->deleteJson('/api/user/cmspro/myattach/attachments/destroy', ['ids' => [$recordB->id]])
+            ->assertOk();
+
+        Storage::disk('public_uploads')->assertMissing($path);
+    }
+
+    /**
+     * 删除共用附件后返回的文案必须说明物理文件被保留，不能笼统提示「删除成功」
+     */
+    public function test_删除共用附件时提示物理文件已保留(): void
+    {
+        Storage::fake('public_uploads');
+
+        $userA = $this->createUser();
+        $userB = $this->createUser();
+
+        $path = '2026/11/09/hint_'.uniqid().'.png';
+        Storage::disk('public_uploads')->put($path, 'hint-content');
+
+        $shared = [
+            'path' => $path,
+            'url' => '/uploads/'.$path,
+            'size' => 2048,
+            'hash' => 'hint_hash_'.uniqid(),
+            'disk' => 'public_uploads',
+        ];
+
+        $recordA = $this->makeAttachment($userA->id, $shared);
+        $this->makeAttachment($userB->id, $shared);
+
+        $message = $this->actingAs($userA, 'web')
+            ->deleteJson('/api/user/cmspro/myattach/attachments/destroy', ['ids' => [$recordA->id]])
+            ->json('message');
+
+        $this->assertStringContainsString('保留', $message);
+    }
+
+    /**
+     * 批量混合提交「本人 + 他人」ID：只删本人那条，他人记录必须完好
+     *
+     * 删除动作已委托框架 AttachmentService::destroy()，此处锁死「只传过滤后 ID」这一
+     * 安全约定——若误把请求原始 ids 直接透传，越权删除会立刻发生。
+     */
+    public function test_混合提交时仅删除本人附件(): void
+    {
+        Storage::fake('public_uploads');
+
+        $user = $this->createUser();
+        $other = $this->createUser();
+
+        $minePath = '2026/11/09/mine_'.uniqid().'.png';
+        $otherPath = '2026/11/09/other_'.uniqid().'.png';
+        Storage::disk('public_uploads')->put($minePath, 'mine');
+        Storage::disk('public_uploads')->put($otherPath, 'other');
+
+        $mine = $this->makeAttachment($user->id, [
+            'path' => $minePath, 'url' => '/uploads/'.$minePath,
+        ]);
+        $others = $this->makeAttachment($other->id, [
+            'path' => $otherPath, 'url' => '/uploads/'.$otherPath,
+        ]);
+
+        $this->actingAs($user, 'web')
+            ->deleteJson('/api/user/cmspro/myattach/attachments/destroy', ['ids' => [$mine->id, $others->id]])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.deleted', 1);
+
+        // 本人那条删除，他人那条与文件均完好
+        $this->assertNull($mine->fresh());
+        $this->assertNotNull($others->fresh());
+        Storage::disk('public_uploads')->assertExists($otherPath);
+    }
+
+    /**
      * 使用概览返回配额与用量信息
      */
     public function test_使用概览返回配额信息(): void

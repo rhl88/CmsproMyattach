@@ -33,7 +33,9 @@
 | # | 特性 | 说明 | 实现位置 |
 |---|------|------|---------|
 | 1 | 统一附件体系 | 前台用量与列表、后台用户附件统计均直接查询框架 `attachments` 表（`App\Models\Attachment`），不复制数据 | `Services/QuotaService.php` / 两个控制器 |
-| 2 | 附件删除钩子 | 删除附件时按框架语义触发 `attachment.before_delete` / `attachment.after_delete` 钩子 | `Controllers/User/AttachmentController.php`、`Controllers/Admin/UserAttachmentController.php`（`destroy`） |
+| 2 | 附件删除钩子 | 删除附件时按框架语义触发 `attachment.before_delete` / `attachment.after_delete` 钩子（由框架 `AttachmentService::destroy()` 内部触发） | 委托 `App\Services\AttachmentService::destroy()`，两个控制器的 `destroy` 先做归属过滤 |
+| 2.1 | 共享文件引用计数 | 不同用户上传同一内容时各留一条记录、共用一份物理文件；删除只在最后一个引用消失时清理文件，避免删掉他人文件 | `App\Services\AttachmentService::destroy()`（本应用只传过滤后的 ID） |
+| 2.2 | 双空间口径统计 | 「实际占用空间」按 `disk + path` 去重（磁盘真实占用），「配额占用合计」按记录叠加（配额消耗），差额为「共享节省」 | `Services/QuotaService::getSystemUsageSummary()` / `getPhysicalUsedBytes()` |
 | 3 | 用户组体系 | 读取框架 `user_groups` 表（`App\Models\UserGroup`）展示组列表与用户组名 | `Services/QuotaService.php` |
 | 4 | 前台用户体系 | 读取框架 `users` 表（`App\Models\User`），`group_id` 用于配额层级解析 | `Services/QuotaService.php` |
 | 5 | 统一响应格式 | 全部接口使用 `App\Http\Responses\ApiResponse` | 各控制器 |
@@ -121,7 +123,7 @@
 | GET | `/admin/cmspro/myattach/users` | 后台用户附件页（视图，用户维度列表） |
 | GET | `/admin/cmspro/myattach/users/{userId}/attachments` | 单用户附件明细页（视图） |
 | GET | `/api/admin/cmspro/myattach/users` | 全系统前台用户用量列表（keyword/group_id/status/has_attachment/sort 筛选，分页） |
-| GET | `/api/admin/cmspro/myattach/summary` | 系统用量汇总（用户总数/有附件用户/附件数/占用空间） |
+| GET | `/api/admin/cmspro/myattach/summary` | 系统用量汇总（用户总数/有附件用户/附件数/逻辑占用 `used_bytes`/实际磁盘占用 `physical_bytes`/共享节省 `shared_saved_bytes`） |
 | GET | `/api/admin/cmspro/myattach/users/{userId}/attachments` | 指定用户附件列表（keyword/category/start_date/end_date 分页） |
 | GET | `/api/admin/cmspro/myattach/users/{userId}/usage` | 指定用户空间概览（有效配额、配额来源、三级配额明细） |
 | PUT | `/api/admin/cmspro/myattach/users/{userId}/quota` | 设置用户专属配额（`quota_mb=null` 移除专属配额） |
@@ -134,7 +136,7 @@
 | GET | `/user/cmspro/myattach` | 用户端「我的附件」页面（视图） |
 | GET | `/api/user/cmspro/myattach/attachments` | 本人附件列表（keyword/category/start_date/end_date 筛选，分页；预加载 frontUser 防 N+1） |
 | GET | `/api/user/cmspro/myattach/usage` | 本人空间使用概览（已用/配额/剩余/不限/来源） |
-| DELETE | `/api/user/cmspro/myattach/attachments/destroy` | 删除本人附件（物理文件 + 记录，释放空间，记录操作日志） |
+| DELETE | `/api/user/cmspro/myattach/attachments/destroy` | 删除本人附件（记录即删、空间释放；物理文件按引用数决定是否清理，记录操作日志） |
 
 > 全部 API 路由组挂载 `ForceJsonResponse` 中间件，`validate()` 校验失败恒返回 422 JSON。
 > 用户维度列表的响应行字段：`id`/`username`/`nickname`/`email`/`phone`/`avatar`/`group_id`/`group_name`/`status`/`register_time`/`used_bytes`/`used_mb`/`quota_mb`/`quota_source`/`unlimited`/`used_percent`/`over_quota`/`attachment_count`/`last_upload_time`。
@@ -145,11 +147,11 @@
 |------|------|
 | `Tests/MyattachTestCase.php` | 测试基类（SQLite 兼容建表含用户配额表、ServiceProvider 手动注册、前台用户工厂） |
 | `Tests/Unit/QuotaServiceTest.php` | 配额语义 10 用例（默认/组覆盖/用户专属覆盖/不限/回落/用量口径/配额来源） |
-| `Tests/Feature/UserAttachmentApiTest.php` | 用户端接口 9 用例（隔离/筛选/删除权限/释放空间/401/验证/非 JSON 形态） |
-| `Tests/Feature/AdminQuotaApiTest.php` | 后台配额接口 8 用例（读取/保存/置空移除/验证拦截/权限 403/非 JSON 形态） |
-| `Tests/Feature/AdminUserAttachmentApiTest.php` | 后台用户附件接口 16 用例（列表聚合与配额来源/筛选排序/系统汇总/单用户隔离/删除/专属配额设置与回落/权限隔离/401） |
+| `Tests/Feature/UserAttachmentApiTest.php` | 用户端接口 13 用例（隔离/筛选/删除权限/释放空间/共用文件保留/最后引用清理/文案提示/混合越权/401/验证/非 JSON 形态） |
+| `Tests/Feature/AdminQuotaApiTest.php` | 后台配额接口 9 用例（读取/保存/置空移除/验证拦截/权限 403/非 JSON 形态） |
+| `Tests/Feature/AdminUserAttachmentApiTest.php` | 后台用户附件接口 21 用例（列表聚合与配额来源/筛选排序/系统汇总/双口径统计/空路径统计/disk 归一化去重/单用户隔离/删除/共用文件保留/专属配额设置与回落/权限隔离/401） |
 
-> 运行方式：`cd code && php artisan test app/Apps/CmsproMyattach/Tests`（当前 45 用例全部通过）。
+> 运行方式：`cd code && php artisan test app/Apps/CmsproMyattach/Tests`（当前 53 用例全部通过）。
 
 ## 十一、版本历史
 
@@ -158,3 +160,4 @@
 | 1.0.0 | 2026-11-09 | 初始版本：用户端我的附件管理 + 后台用户组空间配额 |
 | 1.0.0（修复） | 2026-11-09 | 验收整改：后台 API 补后端权限校验（CheckManagePermission）、强制 JSON 中间件（ForceJsonResponse）、列表预加载防 N+1、防重复提交与 401 去重弹窗、配额表补 status 基础字段、新增 .exportignore、删除操作补日志 |
 | 1.1.0 | 2026-11-23 | 菜单调整：「附件空间配额」更名「附件配额」；新增「用户附件」菜单与后台治理页（用户维度用量总览 + 单用户附件明细/删除 + 用户专属配额）；新增用户专属配额表与 `cmspro.myattach.user_manage` 权限；CheckManagePermission 支持按路由传入权限码 |
+| 1.2.0 | 2026-11-25 | 适配框架共享文件语义：删除委托 `AttachmentService::destroy()`（多用户共用同一物理文件时只删记录、按引用数决定文件去留），修复用户删自己附件会连带删掉他人同内容文件的问题；统计条拆分「实际占用空间 / 配额占用合计 / 共享节省」；删除文案如实说明文件保留；新增 8 个测试用例 |

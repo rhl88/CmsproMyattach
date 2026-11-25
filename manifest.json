@@ -2,7 +2,7 @@
     "id": "cmspro.myattach",
     "name": "我的附件",
     "description": "前台用户中心「我的附件」管理自己上传的文件（列表、预览、下载、复制链接、删除）；后台按用户组或单个用户配置附件空间配额，并提供「用户附件」页面查看全系统前台用户的附件用量与明细。",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "author": "CmsPro",
     "author_url": "https://www.cmspro.cn",
     "icon": "fa fa-file-picture-o",

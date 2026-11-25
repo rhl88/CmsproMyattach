@@ -8,11 +8,9 @@ use App\Http\Responses\ApiResponse;
 use App\Models\Attachment;
 use App\Models\User;
 use App\Models\UserGroup;
-use App\Services\HookManager;
+use App\Services\AttachmentService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
 
 /**
  * 后台「用户附件」控制器
@@ -24,7 +22,7 @@ class UserAttachmentController extends Controller
 {
     public function __construct(
         protected QuotaService $quotaService,
-        protected HookManager $hookManager
+        protected AttachmentService $attachmentService
     ) {
     }
 
@@ -195,9 +193,14 @@ class UserAttachmentController extends Controller
     }
 
     /**
-     * API：删除指定用户的附件（物理文件与记录一并删除，空间即释放）
+     * API：删除指定用户的附件
      *
      * 权限边界：仅允许删除 uploader_type=user 且 user_id=目标用户 的记录。
+     * 删除执行只传**过滤后的 ID 列表**，不能把请求原始 ids 交给框架，否则会绕过归属校验。
+     *
+     * 删除动作委托框架 AttachmentService::destroy()：同一物理文件可能被多个用户的记录
+     * 共享（内容相同的文件），框架统一在「最后一个引用消失」时才删文件；此处自行删文件
+     * 会把其他用户的同内容附件一起弄丢。
      */
     public function destroy(Request $request, int $userId)
     {
@@ -224,34 +227,61 @@ class UserAttachmentController extends Controller
             return ApiResponse::error(40302, '未找到指定附件');
         }
 
-        $deletedCount = DB::transaction(function () use ($attachments) {
-            $count = 0;
-            foreach ($attachments as $attachment) {
-                // 附件删除前钩子：允许其他应用做关联校验或备份（与框架删除流程一致）
-                $this->hookManager->doAction('attachment.before_delete', $attachment);
+        // 只传已通过归属校验的 ID；框架负责引用计数、物理文件清理与删除钩子
+        $result = $this->attachmentService->destroy($attachments->pluck('id')->all());
 
-                if (Storage::disk($attachment->disk)->exists($attachment->path)) {
-                    Storage::disk($attachment->disk)->delete($attachment->path);
-                }
-                $attachment->delete();
-                $count++;
-            }
-
-            return $count;
-        });
-
-        // 附件删除后钩子：事务提交后触发，用于级联清理（与框架删除流程一致）
-        foreach ($attachments as $attachment) {
-            $this->hookManager->doAction('attachment.after_delete', $attachment);
+        if ((int) ($result['code'] ?? 0) !== 0) {
+            return $result;
         }
 
         Log::info('管理员删除用户附件', [
             'admin_id' => auth('admin')->id(),
             'user_id' => $user->id,
             'attachment_ids' => $attachments->pluck('id')->all(),
-            'deleted' => $deletedCount,
+            'deleted' => $attachments->count(),
         ]);
 
-        return ApiResponse::success(['deleted' => $deletedCount], '删除成功');
+        return ApiResponse::success(
+            ['deleted' => $attachments->count()],
+            $this->buildAdminDeletedMessage($attachments)
+        );
+    }
+
+    /**
+     * 生成后台删除结果文案（说明共享文件被保留的原因）
+     *
+     * 记录已删除，按本次涉及的 disk + path 查库中是否仍有记录：有则说明磁盘文件
+     * 与其他用户的附件共用，仅该用户的记录与配额被释放。
+     *
+     * disk 归一化交给框架 countOtherFileReferences 同源的判定口径——直接用
+     * `where('disk', $disk)` 会漏掉 disk 为空的历史记录（NULL 比较恒为假），
+     * 把「文件其实被保留」误报成「已清理」。
+     */
+    protected function buildAdminDeletedMessage(\Illuminate\Support\Collection $attachments): string
+    {
+        $keptFiles = 0;
+        $counted = [];
+
+        foreach ($attachments as $item) {
+            $path = (string) $item->path;
+            if ($path === '') {
+                continue;
+            }
+
+            // 同一物理文件只判定一次，避免批量删除同内容记录时重复计数
+            $key = ($item->disk ?: 'public_uploads').'|'.$path;
+            if (isset($counted[$key])) {
+                continue;
+            }
+            $counted[$key] = true;
+
+            if ($this->attachmentService->countOtherFileReferences($item) > 0) {
+                $keptFiles++;
+            }
+        }
+
+        return $keptFiles > 0
+            ? "删除成功，该用户空间已释放；{$keptFiles} 个文件与其他用户共用，物理文件已保留"
+            : '删除成功';
     }
 }
